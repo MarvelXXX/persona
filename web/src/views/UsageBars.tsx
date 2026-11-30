@@ -3,10 +3,11 @@
 // countdown, protection reserve, unified reset timeline, and adaptive multi-column layout. Below that band it stays hidden;
 // Settings keeps every account reachable.
 import { useSidebarUsageShown } from "../lib/sidebar-usage";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { t as tr } from "../i18n";
 import { isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usePinnedUsageAccounts, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
 import { cx } from "../ui/atoms";
+import { useEscapeClose } from "../ui/overlay";
 import { lazyDialog } from "./LazyOverlay";
 import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
 
@@ -36,34 +37,18 @@ const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 /** The sidebar's strip. `accounts` as the hub gave them; `unconnected` lists active providers without usage data yet. */
 export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now(), attentionOnly = false }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number; attentionOnly?: boolean }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  useEscapeClose(open, () => setOpen(false)); // a press outside: the popover's own
   const pinnedIds = usePinnedUsageAccounts();
   const live = liveAccounts(accounts, now);
   const { items } = selectSidebarUsageItems(live, pinnedIds, attentionOnly);
   const notices = live.filter((a) => !isBalanceAccount(a) && a.windows.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim())).slice(0, 2);
 
-  useEffect(() => {
-    if (!open) return;
-    const down = (e: PointerEvent) => {
-      const target = e.target;
-      if ((target instanceof Node && ref.current?.contains(target)) || (target instanceof Element && target.closest("[data-usage-popover]"))) return;
-      setOpen(false);
-    };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    addEventListener("pointerdown", down, true);
-    addEventListener("keydown", key);
-    return () => {
-      removeEventListener("pointerdown", down, true);
-      removeEventListener("keydown", key);
-    };
-  }, [open]);
-
   const showHistorical = !items.length && live.some(isHistoricalCodexReading);
   if (!items.length && !notices.length && !unconnected.length && !showHistorical) return null;
   const barCount = items.reduce((n, item) => n + (item.kind === "balance" ? 0 : 1), 0);
   return (
-    <div ref={ref} className="relative shrink-0 px-2.5 pb-2.5 pt-1" data-usage-bars>
+    <div className="relative shrink-0 px-2.5 pb-2.5 pt-1" data-usage-bars>
       <UsagePopover open={open} accounts={live} unconnected={unconnected} anchor={triggerRef.current} onClose={() => setOpen(false)} />
       <button
         ref={triggerRef}
