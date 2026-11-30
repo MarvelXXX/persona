@@ -945,7 +945,8 @@ func parseClaudeResetTime(s string, now time.Time, span time.Duration) (time.Tim
 
 // dedupeClaudeUsage reconciles CLI readings (`claude-cli:*`) with status-line drops (`claude:*`) and live stream
 // readings (`claude-stream:*`, #12855) that describe the same Claude account on this machine. A fresh status-line file
-// wins over a CLI probe; once it ages past claudeUsageStatusFresh, a newer CLI reading takes over. When a CLI reading
+// wins over a CLI probe; once it ages past claudeUsageStatusFresh, a newer CLI reading takes over, unless the drop names
+// its account (persona_account), which is never dropped here. When a CLI reading
 // and a stream reading describe the same account (even when reset timestamps differ by a few seconds), they are merged
 // in the snapshot view so the newer sample's windows win while preserving plan metadata and live per-model windows.
 func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time) {
@@ -982,6 +983,11 @@ func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 			if now.Sub(stAcct.SampledAt) <= claudeUsageStatusFresh {
 				delete(accounts, ck)
 				break
+			}
+			if d := stAcct.Details; d != nil && d.Email != "" {
+				// A drop that names its account stays: the manager, which sees every computer's named drops, decides
+				// whether the newer unnamed reading is this account (docs/server/usage-windows.md "Account details").
+				continue
 			}
 			if cliAcct.SampledAt.After(stAcct.SampledAt) {
 				delete(accounts, sk)

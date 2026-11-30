@@ -3,7 +3,7 @@
 // countdowns, sample age and what the sidebar in views/UsageBars.tsx shows.
 import { useSyncExternalStore } from "react";
 import { formatDate, formatRelative, t as tr } from "../i18n";
-import { api, ApiError } from "./api";
+import { api, ApiError, credentialOwner } from "./api";
 
 export interface UsageWindow {
   label: string;
@@ -44,6 +44,9 @@ export interface UsageAccount {
   local?: boolean;
   /** Present only for values read from a saved Codex session. Older hubs omit the field. */
   reading_source?: "rollout";
+  /** A local collector named this account's email or plan: the dialog asks GET /api/v1/usage/windows/details for them
+   *  (docs/server/usage-windows.md "Account details"). The values never enter this shared answer. */
+  has_account_details?: boolean;
   sources?: string[];
   /** The computers (by name) that read it (#1907); an older hub only says `local`. */
   machines?: string[];
@@ -563,19 +566,65 @@ function publishUsage(accounts: UsageAccount[], ready = usageReady, hidden = usa
   for (const listener of listeners) listener();
 }
 
+/** What POST /api/v1/usage/windows/refresh answers: the ordinary answer plus `details`, the same accounts as the
+ *  details route names them (docs/server/usage-windows.md "Refresh now"). */
+export interface UsageRefresh {
+  accounts: UsageAccount[];
+  hidden_providers?: string[];
+  can_refresh?: boolean;
+  details?: UsageAccount[];
+}
+type ReceiveUsage = (result: UsageRefresh) => void;
+
+// The poll and Refresh now share one sequence: the newest request decides, whichever kind it is.
+let sequence = 0;
+/** The hub's manager answers Refresh now: its last answer said `can_refresh` (an older one does not). */
+let refreshable = false;
+export const usageCanRefresh = () => refreshable;
+let manual: { owner: string; request: Promise<void>; receivers: Set<ReceiveUsage> } | undefined;
+
+/** Refresh now: one request for every caller while it is out. `receive` gets the whole answer (details included)
+ *  before the shared store, which takes only `accounts`, tells its subscribers. Rejects when the refresh failed; the
+ *  store keeps what it had. */
+export function refreshUsageWindows(receive: ReceiveUsage): Promise<void> {
+  const owner = credentialOwner();
+  if (manual?.owner === owner) {
+    manual.receivers.add(receive);
+    return manual.request;
+  }
+  const receivers = new Set([receive]);
+  const mine = ++sequence;
+  const request = api<UsageRefresh>("/usage/windows/refresh", { method: "POST", cache: "no-store", timeout: 120_000 })
+    .then((r) => {
+      if (sequence !== mine || owner !== credentialOwner()) throw new DOMException("Superseded", "AbortError");
+      for (const accept of receivers) accept(r);
+      refreshable = r.can_refresh === true;
+      if (listeners.size) publishUsage(r.accounts ?? emptyAccounts, true, r.hidden_providers?.map(canonicalUsageProvider) ?? noProviders);
+    })
+    .finally(() => {
+      if (manual?.request === request) manual = undefined;
+    });
+  manual = { owner, request, receivers };
+  return request;
+}
+
 function pollUsage() {
   let dead = false;
-  // The tab coming back to the front can overlap the poll. Only the newest reply counts.
-  let seq = 0;
+  // The tab coming back to the front can overlap the poll or a refresh. Only the newest reply counts.
   const load = () => {
-    if (document.visibilityState !== "visible") return;
-    const mine = ++seq;
-    const current = () => !dead && mine === seq;
-    api<{ accounts?: UsageAccount[]; hidden_providers?: string[] }>("/usage/windows")
-      .then((r) => current() && publishUsage(r.accounts ?? emptyAccounts, true, r.hidden_providers?.map(canonicalUsageProvider) ?? noProviders))
+    if (document.visibilityState !== "visible" || manual?.owner === credentialOwner()) return;
+    const mine = ++sequence;
+    const current = () => !dead && mine === sequence;
+    api<UsageRefresh>("/usage/windows")
+      .then((r) => {
+        if (!current()) return;
+        refreshable = r.can_refresh === true;
+        publishUsage(r.accounts ?? emptyAccounts, true, r.hidden_providers?.map(canonicalUsageProvider) ?? noProviders);
+      })
       .catch((e: unknown) => {
         if (!current()) return;
         const missing = e instanceof ApiError && e.status === 404;
+        if (missing) refreshable = false;
         publishUsage(missing ? emptyAccounts : usageAccounts.slice(), missing ? false : usageReady, missing ? noProviders : usageHidden);
       });
   };
@@ -597,6 +646,9 @@ function subscribeUsage(listener: () => void) {
     if (listeners.size === 0) {
       stopPolling?.();
       stopPolling = undefined;
+      sequence++;
+      manual = undefined;
+      refreshable = false;
       usageAccounts = emptyAccounts;
       usageHidden = noProviders;
       usageReady = false;
