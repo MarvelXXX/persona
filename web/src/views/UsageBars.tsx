@@ -1,8 +1,9 @@
-// The sidebar's bottom (#2432, docs/server/usage-windows.md): while remaining headroom is no longer green, the accounts or
-// pinned windows that need attention as thin bars. A click opens a popover with every window of every account, its reset
-// countdown, protection reserve, unified reset timeline, and adaptive multi-column layout. Below that band it stays hidden;
-// Settings keeps every account reachable.
-import { useSidebarUsageShown } from "../lib/sidebar-usage";
+// The sidebar's bottom (#2432, docs/server/usage-windows.md): while remaining headroom is below the alert level (20 by
+// default, lib/sidebar-usage.ts), the accounts or pinned windows that need attention as thin bars. A click opens a popover
+// with every window of every account, its reset countdown, protection reserve, unified reset timeline, and adaptive
+// multi-column layout. Above that level it stays hidden unless the user chose to always show it; Settings keeps every
+// account reachable.
+import { useSidebarUsageMode, useUsageAlertAt } from "../lib/sidebar-usage";
 import { useRef, useState } from "react";
 import { t as tr } from "../i18n";
 import { isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usePinnedUsageAccounts, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
@@ -117,23 +118,22 @@ function BalanceRow({ a }: { a: UsageAccount }) {
 /** The sidebar mounts. */
 export function SidebarUsage() {
   // Off in Settings (lib/sidebar-usage.ts): nothing mounts, so the usage windows are not even read.
-  return useSidebarUsageShown() ? <SidebarUsageShown /> : null;
+  const mode = useSidebarUsageMode();
+  return mode === "off" ? null : <SidebarUsageShown always={mode === "always"} />;
 }
 
-function SidebarUsageShown() {
+/** `always`: the card shows the tightest accounts whenever there is a reading, not only once one needs attention. */
+function SidebarUsageShown({ always }: { always: boolean }) {
+  useUsageAlertAt(); // draws again when the alert level changes: it decides the tones and whether the card shows
   const accounts = useUsageWindows();
   const pinned = usePinnedUsageAccounts();
   const [unconnected, setUnconnected] = useState(EMPTY_UNCONNECTED);
   const hasLiveAccounts = liveAccounts(accounts).length > 0;
-  const shown = sidebarUsageNeedsAttention(accounts, pinned) || (!hasLiveAccounts && unconnected.length > 0);
+  const shown = (always && hasLiveAccounts) || sidebarUsageNeedsAttention(accounts, pinned) || (!hasLiveAccounts && unconnected.length > 0);
   return (
     <>
       <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />
-      {shown && <SidebarUsageInner accounts={accounts} unconnected={unconnected} />}
+      {shown && <UsageBars accounts={accounts} unconnected={unconnected} attentionOnly={!always} />}
     </>
   );
-}
-
-function SidebarUsageInner({ accounts, unconnected }: { accounts: UsageAccount[]; unconnected: readonly UnconnectedProvider[] }) {
-  return <UsageBars accounts={accounts} unconnected={unconnected} attentionOnly />;
 }
