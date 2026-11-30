@@ -574,53 +574,44 @@ export interface UsageRefresh {
   can_refresh?: boolean;
   details?: UsageAccount[];
 }
-type ReceiveUsage = (result: UsageRefresh) => void;
 
 // The poll and Refresh now share one sequence: the newest request decides, whichever kind it is.
 let sequence = 0;
 /** The hub's manager answers Refresh now: its last answer said `can_refresh` (an older one does not). */
 let refreshable = false;
 export const usageCanRefresh = () => refreshable;
-let manual: { owner: string; request: Promise<void>; receivers: Set<ReceiveUsage> } | undefined;
+/** The Refresh now in flight, for the credential it was made with: the poll leaves the windows to it meanwhile. */
+let refreshing: { owner: string } | undefined;
 
-/** Refresh now: one request for every caller while it is out. `receive` gets the whole answer (details included)
- *  before the shared store, which takes only `accounts`, tells its subscribers. Rejects when the refresh failed; the
- *  store keeps what it had. */
-export function refreshUsageWindows(receive: ReceiveUsage): Promise<void> {
-  const owner = credentialOwner();
-  if (manual?.owner === owner) {
-    manual.receivers.add(receive);
-    return manual.request;
-  }
-  const receivers = new Set([receive]);
+function take(r: UsageRefresh) {
+  refreshable = r.can_refresh === true;
+  if (listeners.size) publishUsage(r.accounts ?? emptyAccounts, true, r.hidden_providers?.map(canonicalUsageProvider) ?? noProviders);
+}
+
+/** A Refresh now starts (lib/usage-refresh.ts, which only the usage dialog loads): the poll waits for it, its answer
+ *  counts while it is still the newest request for this credential, and `take` puts that answer in the store. */
+export function startUsageRefresh(owner: string) {
   const mine = ++sequence;
-  const request = api<UsageRefresh>("/usage/windows/refresh", { method: "POST", cache: "no-store", timeout: 120_000 })
-    .then((r) => {
-      if (sequence !== mine || owner !== credentialOwner()) throw new DOMException("Superseded", "AbortError");
-      for (const accept of receivers) accept(r);
-      refreshable = r.can_refresh === true;
-      if (listeners.size) publishUsage(r.accounts ?? emptyAccounts, true, r.hidden_providers?.map(canonicalUsageProvider) ?? noProviders);
-    })
-    .finally(() => {
-      if (manual?.request === request) manual = undefined;
-    });
-  manual = { owner, request, receivers };
-  return request;
+  const hold = { owner };
+  refreshing = hold;
+  return {
+    current: () => sequence === mine && owner === credentialOwner(),
+    take,
+    end: () => {
+      if (refreshing === hold) refreshing = undefined;
+    },
+  };
 }
 
 function pollUsage() {
   let dead = false;
   // The tab coming back to the front can overlap the poll or a refresh. Only the newest reply counts.
   const load = () => {
-    if (document.visibilityState !== "visible" || manual?.owner === credentialOwner()) return;
+    if (document.visibilityState !== "visible" || refreshing?.owner === credentialOwner()) return;
     const mine = ++sequence;
     const current = () => !dead && mine === sequence;
     api<UsageRefresh>("/usage/windows")
-      .then((r) => {
-        if (!current()) return;
-        refreshable = r.can_refresh === true;
-        publishUsage(r.accounts ?? emptyAccounts, true, r.hidden_providers?.map(canonicalUsageProvider) ?? noProviders);
-      })
+      .then((r) => current() && take(r))
       .catch((e: unknown) => {
         if (!current()) return;
         const missing = e instanceof ApiError && e.status === 404;
@@ -647,7 +638,7 @@ function subscribeUsage(listener: () => void) {
       stopPolling?.();
       stopPolling = undefined;
       sequence++;
-      manual = undefined;
+      refreshing = undefined;
       refreshable = false;
       usageAccounts = emptyAccounts;
       usageHidden = noProviders;

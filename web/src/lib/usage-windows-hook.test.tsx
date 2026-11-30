@@ -19,7 +19,8 @@ vi.mock("./api", async (original) => ({
     }),
 }));
 
-import { refreshUsageWindows, usageCanRefresh, useHiddenUsageProviders, useUsageWindows, useUsageWindowsReady } from "./usage-windows";
+import { refreshUsageWindows } from "./usage-refresh";
+import { usageCanRefresh, useHiddenUsageProviders, useUsageWindows, useUsageWindowsReady } from "./usage-windows";
 import { ApiError } from "./api";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -157,6 +158,23 @@ describe("useUsageWindows", () => {
     await settle(() => calls[1].resolve({ accounts: [account("late")], details: [account("late")] }));
     await superseded;
     expect(receive).not.toHaveBeenCalled();
+  });
+
+  it("starts a new refresh once the strip came back, instead of joining the superseded one", async () => {
+    const stale = refreshUsageWindows(vi.fn());
+    const superseded = expect(stale).rejects.toThrow("Superseded");
+    act(() => root!.unmount());
+    root = createRoot(host);
+    act(() => root!.render(<Bars />));
+    expect(calls).toHaveLength(3); // the first poll, the refresh, the new poll
+    const fresh = refreshUsageWindows(vi.fn());
+    expect(fresh).not.toBe(stale);
+    expect(calls).toHaveLength(4);
+    await settle(() => calls[1].resolve({ accounts: [account("late")] }));
+    await superseded;
+    await settle(() => calls[3].resolve({ accounts: [account("fresh")] }));
+    await fresh;
+    expect(host.textContent).toBe("fresh");
   });
 
   it("drops a reply that lands after unmount", async () => {
