@@ -69,9 +69,11 @@ passes them to the manager on the node RPC only (`UsageNodeAccount.persona_accou
   (Claude's windows often reset on the hour), and never fold into one usage extension row together. A sample with no
   email (a CLI probe, a stream reading, another drop) joins a named account by its reset seconds only when none of its
   seconds is shared by two named accounts; otherwise it groups only with other such samples. A sample whose
-  `persona_account` has a plan but no email keeps a row of its own. On the node, a newer CLI reading of
-  the same account (its resets within a few seconds) takes the place of an older named drop and carries its name, so
-  the account keeps one row; a reading that matches the drops of two named accounts is kept apart from both.
+  `persona_account` has a plan but no email keeps a row of its own. On the node, a newer CLI reading of the same account
+  (its resets within a few seconds) takes the place of an older named drop and carries its name, so the account keeps
+  one row; when a fresh drop or one at least as new replaces that reading, the named drop keeps its place and its name,
+  and joins the newer drop as above, on a reset second they share exactly. A reading that matches the drops of two
+  named accounts takes neither's place nor name.
 - **Row ID**: built from the windows as for any account, so nothing in it comes from the email. When two named seats
   share one (their longest windows reset together), the numbers (`-2`) follow their emails, not how full they are. The
   dialog draws such an account whole from the details answer (its numbers with its email), only while the accounts' IDs

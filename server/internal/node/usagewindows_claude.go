@@ -947,7 +947,10 @@ func parseClaudeResetTime(s string, now time.Time, span time.Duration) (time.Tim
 // readings (`claude-stream:*`, #12855) that describe the same Claude account on this machine. A fresh status-line file
 // wins over a CLI probe; once it ages past claudeUsageStatusFresh, a newer CLI reading takes over. A drop that names its
 // account (persona_account) hands that name to the reading that takes its place, so the account keeps one named row;
-// a reading that matches the drops of two named accounts is kept apart from both, as the manager keeps such a reading
+// it gives way only to a reading that stays, so when a fresh drop or one at least as new as the reading replaces that
+// reading, the named drop keeps its place and its name, whatever the drops' file names (the manager then joins it with
+// the newer drop only on a reset second they share exactly). A reading that matches the drops of two
+// named accounts takes neither's place nor name, as the manager keeps such a reading apart
 // (docs/server/usage-windows.md "Account details"). When a CLI reading
 // and a stream reading describe the same account (even when reset timestamps differ by a few seconds), they are merged
 // in the snapshot view so the newer sample's windows win while preserving plan metadata and live per-model windows.
@@ -975,6 +978,8 @@ func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 			continue
 		}
 		seats := namedDropsOf(accounts, statusKeys, cliAcct.UsageAccount)
+		var outlived []string // named drops the reading replaces once no drop has replaced the reading
+		kept := true
 		for _, sk := range statusKeys {
 			stAcct, ok := accounts[sk]
 			if !ok {
@@ -985,6 +990,7 @@ func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 			}
 			if now.Sub(stAcct.SampledAt) <= claudeUsageStatusFresh {
 				delete(accounts, ck)
+				kept = false
 				break
 			}
 			named := stAcct.Details != nil && stAcct.Details.Email != ""
@@ -992,14 +998,22 @@ func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 				continue // two named accounts share these resets: the reading cannot say which one it is
 			}
 			if cliAcct.SampledAt.After(stAcct.SampledAt) {
-				if named { // the newer reading is this account's: it takes the drop's place and its name
-					cliAcct.Details = stAcct.Details
-					accounts[ck] = cliAcct
+				if named {
+					outlived = append(outlived, sk)
+					continue
 				}
 				delete(accounts, sk)
 			} else {
 				delete(accounts, ck)
+				kept = false
 				break
+			}
+		}
+		if kept && len(outlived) > 0 { // the newer reading is this account's: it takes the named drop's place and its name
+			cliAcct.Details = accounts[outlived[len(outlived)-1]].Details
+			accounts[ck] = cliAcct
+			for _, sk := range outlived {
+				delete(accounts, sk)
 			}
 		}
 	}
