@@ -945,8 +945,10 @@ func parseClaudeResetTime(s string, now time.Time, span time.Duration) (time.Tim
 
 // dedupeClaudeUsage reconciles CLI readings (`claude-cli:*`) with status-line drops (`claude:*`) and live stream
 // readings (`claude-stream:*`, #12855) that describe the same Claude account on this machine. A fresh status-line file
-// wins over a CLI probe; once it ages past claudeUsageStatusFresh, a newer CLI reading takes over, unless the drop names
-// its account (persona_account), which is never dropped here. When a CLI reading
+// wins over a CLI probe; once it ages past claudeUsageStatusFresh, a newer CLI reading takes over. A drop that names its
+// account (persona_account) hands that name to the reading that takes its place, so the account keeps one named row;
+// a reading that matches the drops of two named accounts is kept apart from both, as the manager keeps such a reading
+// (docs/server/usage-windows.md "Account details"). When a CLI reading
 // and a stream reading describe the same account (even when reset timestamps differ by a few seconds), they are merged
 // in the snapshot view so the newer sample's windows win while preserving plan metadata and live per-model windows.
 func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time) {
@@ -972,6 +974,7 @@ func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 		if !ok {
 			continue
 		}
+		seats := namedDropsOf(accounts, statusKeys, cliAcct.UsageAccount)
 		for _, sk := range statusKeys {
 			stAcct, ok := accounts[sk]
 			if !ok {
@@ -984,12 +987,15 @@ func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 				delete(accounts, ck)
 				break
 			}
-			if d := stAcct.Details; d != nil && d.Email != "" {
-				// A drop that names its account stays: the manager, which sees every computer's named drops, decides
-				// whether the newer unnamed reading is this account (docs/server/usage-windows.md "Account details").
-				continue
+			named := stAcct.Details != nil && stAcct.Details.Email != ""
+			if named && seats > 1 {
+				continue // two named accounts share these resets: the reading cannot say which one it is
 			}
 			if cliAcct.SampledAt.After(stAcct.SampledAt) {
+				if named { // the newer reading is this account's: it takes the drop's place and its name
+					cliAcct.Details = stAcct.Details
+					accounts[ck] = cliAcct
+				}
 				delete(accounts, sk)
 			} else {
 				delete(accounts, ck)
@@ -1031,6 +1037,9 @@ func mergeClaudeUsageAccount(primary, secondary proto.UsageNodeAccount, now time
 		merged.Plan = secondary.Plan
 		merged.Name = secondary.Name
 	}
+	if merged.Details == nil { // the name a drop handed on (dedupeClaudeUsage) stays with the account
+		merged.Details = secondary.Details
+	}
 	type slot struct {
 		minutes int
 		model   string
@@ -1057,6 +1066,19 @@ func mergeClaudeUsageAccount(primary, secondary proto.UsageNodeAccount, now time
 	})
 	merged.Windows = wins
 	return merged
+}
+
+// namedDropsOf counts the accounts (by email, without case) whose status-line drops name them and describe the same
+// account as reading a (sameClaudeAccount).
+func namedDropsOf(accounts map[string]proto.UsageNodeAccount, statusKeys []string, a proto.UsageAccount) int {
+	emails := map[string]bool{}
+	for _, sk := range statusKeys {
+		st, ok := accounts[sk]
+		if ok && st.Details != nil && st.Details.Email != "" && sameClaudeAccount(st.UsageAccount, a) {
+			emails[strings.ToLower(st.Details.Email)] = true
+		}
+	}
+	return len(emails)
 }
 
 // sameClaudeAccount reports whether two Claude readings share at least one plan window whose reset lands within 5s.

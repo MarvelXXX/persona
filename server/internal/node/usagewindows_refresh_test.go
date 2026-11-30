@@ -103,8 +103,9 @@ func TestUsageWindowsRefreshAnswersANewRound(t *testing.T) {
 	}
 }
 
-// An older drop that names its account is not replaced by a newer unnamed CLI reading on the node: two named drops can
-// share a reset second, and only the manager sees every computer's named drops to tell which seat the reading is.
+// A newer CLI reading of the same account (resets a few seconds apart) takes an older named drop's place and its name,
+// so the account keeps one row on the manager, which matches reset seconds exactly. A reading that matches the drops
+// of two named accounts cannot say which one it is: both drops stay, and so does the reading.
 func TestDedupeClaudeUsageKeepsNamedDrops(t *testing.T) {
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 	r1 := now.Add(3 * time.Hour)
@@ -124,5 +125,35 @@ func TestDedupeClaudeUsageKeepsNamedDrops(t *testing.T) {
 	dedupeClaudeUsage(accounts, now)
 	if len(accounts) != 3 {
 		t.Fatalf("want both named drops and the CLI reading, got %v", slices.Collect(maps.Keys(accounts)))
+	}
+	if d := accounts[claudeUsagePrefix+"x"].Details; d != nil {
+		t.Fatalf("an ambiguous reading took a name: %+v", d)
+	}
+
+	jitter := r1.Add(3 * time.Second)
+	cli := func(sampled time.Time) proto.UsageNodeAccount {
+		return proto.UsageNodeAccount{UsageAccount: proto.UsageAccount{Provider: "claude", Name: "Claude Pro", SampledAt: sampled,
+			Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 40, ResetsAt: &jitter}}}}
+	}
+	one := map[string]proto.UsageNodeAccount{"claude:claude-a.json": named("a@example.com"), claudeUsagePrefix + "x": cli(now)}
+	dedupeClaudeUsage(one, now)
+	got, ok := one[claudeUsagePrefix+"x"]
+	if len(one) != 1 || !ok || got.Details == nil || got.Details.Email != "a@example.com" || got.Windows[0].UsedPercent != 40 {
+		t.Fatalf("the newer reading should replace the named drop and carry its name: %+v", one)
+	}
+
+	// A still newer stream reading of the account takes over from the CLI reading and keeps the name.
+	streamed := map[string]proto.UsageNodeAccount{"claude:claude-a.json": named("a@example.com"), claudeUsagePrefix + "x": cli(now.Add(-time.Minute)),
+		"claude-stream:s": {UsageAccount: proto.UsageAccount{Provider: "claude", Name: "Claude", SampledAt: now,
+			Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300, UsedPercent: 45, ResetsAt: &jitter}}}}}
+	dedupeClaudeUsage(streamed, now)
+	if s, ok := streamed["claude-stream:s"]; len(streamed) != 1 || !ok || s.Details == nil || s.Details.Email != "a@example.com" || s.Windows[0].UsedPercent != 45 {
+		t.Fatalf("the stream reading should carry the name on: %+v", streamed)
+	}
+
+	older := map[string]proto.UsageNodeAccount{"claude:claude-a.json": named("a@example.com"), claudeUsagePrefix + "x": cli(now.Add(-2 * time.Hour))}
+	dedupeClaudeUsage(older, now)
+	if _, ok := older["claude:claude-a.json"]; len(older) != 1 || !ok {
+		t.Fatalf("an older reading yields to the named drop: %v", slices.Collect(maps.Keys(older)))
 	}
 }
