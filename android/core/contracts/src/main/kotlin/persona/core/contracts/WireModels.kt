@@ -129,6 +129,8 @@ data class ItemsResponse(
     @SerialName("to_seq") val toSeq: Int? = null,
     @SerialName("more_after") val moreAfter: Boolean = false,
     val more: Boolean = false,
+    /** Detached read-only branches from pure rewinds with no replacement message yet (#18238); empty on older hubs. */
+    @SerialName("tail_branches") val tailBranches: List<TailBranch> = emptyList(),
 )
 
 @KeepGeneratedSerializer
@@ -512,6 +514,10 @@ data class ErrorBody(
     @SerialName("user_message") val userMessage: String? = null,
     /** Target computer display name reported by the hub error body, when known. */
     @SerialName("machine_name") val machineName: String? = null,
+    /** Existing to-do referenced by a `plan_overlap` refusal when starting an open task plan. */
+    @SerialName("todo_id") val todoId: String? = null,
+    @SerialName("todo_title") val todoTitle: String? = null,
+    @SerialName("todo_url") val todoUrl: String? = null,
 )
 
 object MachineSystemSerializer : WireSerializer<MachineSystem>(MachineSystem.generatedSerializer())
