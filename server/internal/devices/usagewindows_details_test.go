@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -321,54 +322,45 @@ func TestMergeUsageAccountsKeepsNamedSeatsOutOfOneExtensionRow(t *testing.T) {
 // A second press joins the Refresh now in flight (each computer is asked once), and an ordinary read that has an
 // answer does not wait for it.
 func TestUsageRefreshNowJoinsAPressInFlight(t *testing.T) {
-	now := time.Now().Truncate(time.Second)
-	release := make(chan struct{})
-	var asked atomic.Int32
-	src := usageSource{id: "m1", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
-		asked.Add(1)
-		<-release
-		return proto.UsageSnapshot{Enabled: true, Accounts: []proto.UsageNodeAccount{{UsageAccount: proto.UsageAccount{
-			Provider: "claude", Name: "Claude", SampledAt: now, Windows: []proto.UsageWindow{uw("5h", 300, 50, now.Add(time.Hour))}}}}}, nil
-	}}
-	var u usageWindowsHub
-	u.merged, u.at = []proto.UsageAccount{{Provider: "codex", Name: "kept"}}, now.Add(-time.Hour)
-	type result struct {
-		accounts []proto.UsageAccount
-		err      error
-	}
-	results := make(chan result, 2)
-	press := func() {
-		a, err := u.refreshNow(context.Background(), []usageSource{src})
-		results <- result{a, err}
-	}
-	go press()
-	waitUntil(t, func() bool { return asked.Load() == 1 })
-	go press()
-	time.Sleep(50 * time.Millisecond) // the second press reaches its wait while the first round still runs
-	if got := u.read(context.Background(), []usageSource{src}, now.Add(time.Minute)); len(got) != 1 || got[0].Name != "kept" {
-		t.Fatalf("a read during Refresh now: %+v", got)
-	}
-	close(release)
-	for range 2 {
-		r := <-results
-		if r.err != nil || len(r.accounts) != 1 || r.accounts[0].Windows[0].UsedPercent != 50 {
-			t.Fatalf("press: %+v %v", r.accounts, r.err)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().Truncate(time.Second)
+		release := make(chan struct{})
+		var asked atomic.Int32
+		src := usageSource{id: "m1", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+			asked.Add(1)
+			<-release
+			return proto.UsageSnapshot{Enabled: true, Accounts: []proto.UsageNodeAccount{{UsageAccount: proto.UsageAccount{
+				Provider: "claude", Name: "Claude", SampledAt: now, Windows: []proto.UsageWindow{uw("5h", 300, 50, now.Add(time.Hour))}}}}}, nil
+		}}
+		var u usageWindowsHub
+		u.merged, u.at = []proto.UsageAccount{{Provider: "codex", Name: "kept"}}, now.Add(-time.Hour)
+		type result struct {
+			accounts []proto.UsageAccount
+			err      error
 		}
-	}
-	if asked.Load() != 1 {
-		t.Fatalf("the computer was asked %d times", asked.Load())
-	}
-}
-
-func waitUntil(t *testing.T, ok func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !ok() {
-		if time.Now().After(deadline) {
-			t.Fatal("timed out")
+		results := make(chan result, 2)
+		press := func() {
+			a, err := u.refreshNow(context.Background(), []usageSource{src})
+			results <- result{a, err}
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		go press()
+		synctest.Wait() // the first press's round is asking the computer
+		go press()
+		synctest.Wait() // the second press waits for that round
+		if got := u.read(context.Background(), []usageSource{src}, now.Add(time.Minute)); len(got) != 1 || got[0].Name != "kept" {
+			t.Fatalf("a read during Refresh now: %+v", got)
+		}
+		close(release)
+		for range 2 {
+			r := <-results
+			if r.err != nil || len(r.accounts) != 1 || r.accounts[0].Windows[0].UsedPercent != 50 {
+				t.Fatalf("press: %+v %v", r.accounts, r.err)
+			}
+		}
+		if asked.Load() != 1 {
+			t.Fatalf("the computer was asked %d times", asked.Load())
+		}
+	})
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
